@@ -2157,6 +2157,74 @@ class CategoricalFocalCrossentropyTest(testing.TestCase):
 
         self.assertAlmostEqual(loss, expected_loss, decimal=5)
 
+    def test_label_smoothing_with_per_class_alpha(self):
+        y_true = np.array([[1, 0, 0], [0, 0, 1]], dtype="float32")
+        y_pred = np.array([[0.7, 0.2, 0.1], [0.3, 0.3, 0.4]], dtype="float32")
+        alpha = np.array([0.25, 0.5, 2.0], dtype="float32")
+        gamma = 2.0
+        label_smoothing = 0.1
+
+        loss = losses.categorical_focal_crossentropy(
+            y_true,
+            y_pred,
+            alpha=list(alpha),
+            gamma=gamma,
+            label_smoothing=label_smoothing,
+        )
+
+        # The labels are smoothed towards the distribution proportional to
+        # `1 / alpha`: weighted by `alpha`, the smoothing mass is the same for
+        # every class.
+        smoothing_target = (1.0 / alpha) / np.sum(1.0 / alpha)
+        y_true_smoothed = (
+            y_true * (1.0 - label_smoothing)
+            + label_smoothing * smoothing_target
+        )
+        self.assertAllClose(
+            alpha * (y_true_smoothed - (1.0 - label_smoothing) * y_true),
+            np.full_like(y_true, label_smoothing / np.sum(1.0 / alpha)),
+        )
+        cross_entropy = -y_true_smoothed * np.log(y_pred)
+        focal_loss = alpha * np.power(1.0 - y_pred, gamma) * cross_entropy
+        expected_loss = np.sum(focal_loss, axis=-1)
+
+        self.assertAllClose(loss, expected_loss)
+
+    def test_label_smoothing_with_per_class_alpha_keeps_label(self):
+        # A large weight on a rare class must not make the smoothing mass of
+        # that class outweigh the label: the prediction that favors the labeled
+        # class has to stay the better one.
+        y_true = np.array([[1.0, 0.0]])
+        focal_obj = losses.CategoricalFocalCrossentropy(
+            alpha=[1.0, 100.0], label_smoothing=0.1
+        )
+        loss_for_label = focal_obj(y_true, np.array([[0.7, 0.3]]))
+        loss_against_label = focal_obj(y_true, np.array([[0.3, 0.7]]))
+
+        self.assertLess(loss_for_label, loss_against_label)
+
+    def test_label_smoothing_with_zero_in_per_class_alpha(self):
+        y_true = np.array([[0, 1, 0]], dtype="float32")
+        y_pred = np.array([[0.2, 0.5, 0.3]], dtype="float32")
+        alpha = np.array([0.0, 1.0, 3.0], dtype="float32")
+        label_smoothing = 0.2
+
+        loss = losses.categorical_focal_crossentropy(
+            y_true, y_pred, alpha=list(alpha), label_smoothing=label_smoothing
+        )
+
+        # A class with zero weight takes no smoothing mass.
+        smoothing_target = np.array([0.0, 0.75, 0.25], dtype="float32")
+        y_true_smoothed = (
+            y_true * (1.0 - label_smoothing)
+            + label_smoothing * smoothing_target
+        )
+        cross_entropy = -y_true_smoothed * np.log(y_pred)
+        focal_loss = alpha * np.power(1.0 - y_pred, 2.0) * cross_entropy
+        expected_loss = np.sum(focal_loss, axis=-1)
+
+        self.assertAllClose(loss, expected_loss)
+
     def test_dtype_arg(self):
         logits = np.array([[4.9, -0.5, 2.05]])
         y_true = np.array([[1, 0, 0]])

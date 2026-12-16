@@ -1112,7 +1112,11 @@ class CategoricalFocalCrossentropy(LossFunctionWrapper):
         label_smoothing: Float in [0, 1]. When > 0, label values are smoothed,
             meaning the confidence on label values are relaxed. For example, if
             `0.1`, use `0.1 / num_classes` for non-target labels and
-            `0.9 + 0.1 / num_classes` for target labels.
+            `0.9 + 0.1 / num_classes` for target labels. If `alpha` is a list
+            of per-class weights, the labels are smoothed towards the
+            distribution proportional to `1 / alpha` (the class frequencies,
+            for inverse class frequency weights) instead of the uniform one,
+            so that `alpha` does not rescale the smoothing mass of each class.
         axis: The axis along which to compute crossentropy (the features
             axis). Defaults to `-1`.
         reduction: Type of reduction to apply to the loss. In almost all cases
@@ -2444,7 +2448,11 @@ def categorical_focal_crossentropy(
             distribution.
         label_smoothing: Float in [0, 1]. If > `0` then smooth the labels. For
             example, if `0.1`, use `0.1 / num_classes` for non-target labels
-            and `0.9 + 0.1 / num_classes` for target labels.
+            and `0.9 + 0.1 / num_classes` for target labels. If `alpha` is a
+            list of per-class weights, the labels are smoothed towards the
+            distribution proportional to `1 / alpha` (the class frequencies,
+            for inverse class frequency weights) instead of the uniform one,
+            so that `alpha` does not rescale the smoothing mass of each class.
         axis: Defaults to `-1`. The dimension along which the entropy is
             computed.
 
@@ -2482,10 +2490,29 @@ def categorical_focal_crossentropy(
             )
 
     if label_smoothing:
-        num_classes = ops.cast(ops.shape(y_pred)[axis], y_pred.dtype)
-        y_true = y_true * (1.0 - label_smoothing) + (
-            label_smoothing / num_classes
-        )
+        alpha_tensor = ops.convert_to_tensor(alpha, dtype=y_pred.dtype)
+        if len(alpha_tensor.shape) == 0:
+            num_classes = ops.cast(ops.shape(y_pred)[axis], y_pred.dtype)
+            y_true = y_true * (1.0 - label_smoothing) + (
+                label_smoothing / num_classes
+            )
+        else:
+            # A per-class `alpha` multiplies every class term of the loss, so
+            # it would also rescale the smoothing mass of each class. Smooth
+            # towards the distribution proportional to `1 / alpha` instead of
+            # the uniform one: once weighted by `alpha`, every class then
+            # receives the same smoothing mass.
+            inverse_alpha = ops.divide_no_nan(
+                ops.ones_like(y_pred), alpha_tensor
+            )
+            smoothing_target = ops.divide_no_nan(
+                inverse_alpha,
+                ops.sum(inverse_alpha, axis=axis, keepdims=True),
+            )
+            y_true = (
+                y_true * (1.0 - label_smoothing)
+                + label_smoothing * smoothing_target
+            )
 
     if from_logits:
         y_pred = ops.softmax(y_pred, axis=axis)
